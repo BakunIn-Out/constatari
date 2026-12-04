@@ -6,7 +6,7 @@
    Datele stau pe telefon (IndexedDB). Spre AI (doar când completează) pleacă textul + imaginile constatării
    și câteva rânduri-exemplu din backup-ul importat (ca să scrie în același stil). */
 
-const APP_VER = '0.7.6';
+const APP_VER = '0.8.0';
 // pagină veche (din cache) + cod nou -> nu pornesc pe jumătate: șterg memoria veche și redeschid curat
 if (document.documentElement.getAttribute('data-ver') !== APP_VER) {
   (window.reparaAplicatia || function () {
@@ -691,7 +691,9 @@ function deseneazaTermen() {
 let firmeToate = false;
 function firmeSugerate(spec) {
   const m = stil().firmePeSpec || {};
-  return spec ? (m[`${edit.locatie}|${spec}`] || m[spec] || []).filter(f => (cfg.responsabili || []).includes(f)) : [];
+  if (!spec) return [];
+  const peEtaj = m[`${edit.locatie}|${edit.etaj}|${spec}`] || [];          // firmă pe un anumit etaj (din date)
+  return [...new Set([...peEtaj, ...(m[`${edit.locatie}|${spec}`] || m[spec] || [])])].filter(f => (cfg.responsabili || []).includes(f));
 }
 function deseneazaFirme(alese) {
   const sel = alese || (respObs ? respObs.get() : edit.resp || []);
@@ -772,7 +774,7 @@ function updSalv() {
 let incAlte = [];
 $('incAlta').onclick = () => alegeDinLista('Altă încăpere', incAlte, '', v => { incChips.add(v); atins.inc = true; onFormChange(); });
 $('txtObs').addEventListener('input', () => {
-  if (micOn) stopMic(true);                          // scrii de mână -> dictarea nu-ți mai suprascrie textul
+  if (micOn || rec) opresteMic();                    // scrii / ștergi de mână -> dictarea veche nu-ți mai rescrie textul (iPhone trimite tot textul și după oprire)
   if (ai.undo) { ai.undo = null; aiStare(null); }    // după ce schimbi textul, „Anulează” AI nu mai are sens
   creste(); onFormChange();
 });
@@ -1000,30 +1002,108 @@ $('btnCopiaza').onclick = () => {
 
 /* ---------------- CAMERA din aplicație: poze una după alta, fără să ieși; fiecare intră imediat în constatare ---------------- */
 let camStream = null, camNr = 0;
+// zoom: al camerei (Android: track.zoom) sau digital (decupez la poză); blitz = lanterna (track.torch); fără blitz în browser -> camera telefonului
+const cam = { track: null, zoomHw: null, z: 1, zMax: 4, torch: false, torchOk: false };
 $('btnCam').onclick = () => {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('inCam').click(); return; }   // telefon vechi: camera telefonului
   deschideCamera();
 };
 async function deschideCamera() {
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
+    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 }, zoom: true } });
   } catch (e) { toast(e.name === 'NotAllowedError' ? 'Camera e blocată (setările telefonului)' : 'Camera nu pornește', 4000); return; }
   if (!edit) { inchideCamera(); return; }
   const v = $('camVideo'); v.srcObject = camStream; camNr = 0; updCam(); $('camUlt').style.backgroundImage = '';
+  Object.assign(cam, { track: camStream.getVideoTracks()[0] || null, zoomHw: null, z: 1, zMax: 4, torch: false, torchOk: false, torchIncercat: false });
+  camCapab(); camZoomUi(); camTorchUi();
   $('cam').hidden = false;
   try { await v.play(); } catch (e) { }
+  camCapab(); camZoomUi(); camTorchUi();          // unele telefoane dau zoom / blitz abia după ce pornește imaginea
 }
+function camCapab() {
+  const c = cam.track && cam.track.getCapabilities ? (() => { try { return cam.track.getCapabilities() || {}; } catch (e) { return {}; } })() : {};
+  if (c.zoom && c.zoom.max > c.zoom.min && !cam.zoomHw) { const b = c.zoom.min >= 1 ? c.zoom.min : 1; cam.zoomHw = { min: c.zoom.min, max: c.zoom.max, b }; cam.z = 1; }
+  cam.zMax = cam.zoomHw ? Math.min(cam.zoomHw.max / cam.zoomHw.b, 10) : 4;
+  cam.torchOk = !!c.torch;
+}
+let camAplT = 0, camAplPe = false;
+function camAplica() {                              // trimit zoom + blitz împreună (unele telefoane sting lanterna la schimbarea zoom-ului)
+  if (!cam.track) return;
+  const adv = {};
+  if (cam.zoomHw) adv.zoom = Math.min(cam.zoomHw.max, Math.max(cam.zoomHw.min, cam.z * cam.zoomHw.b));
+  if (cam.torchOk) adv.torch = cam.torch;
+  if (!Object.keys(adv).length) return;
+  if (camAplPe) { camAplT = 1; return; }            // unul câte unul; ultimul câștigă
+  camAplPe = true;
+  cam.track.applyConstraints({ advanced: [adv] }).catch(() => { }).finally(() => { camAplPe = false; if (camAplT) { camAplT = 0; camAplica(); } });
+}
+function camSetZoom(z, arata) {
+  cam.z = Math.min(cam.zMax, Math.max(1, z));
+  if (cam.zoomHw) { $('camVideo').style.transform = ''; camAplica(); }
+  else $('camVideo').style.transform = cam.z > 1.001 ? `scale(${cam.z})` : '';
+  camZoomUi(arata);
+}
+const fmtZ = z => (Math.round(z * 10) / 10).toString().replace('.', ',') + '×';
+let camZvalT;
+function camZoomUi(arata) {
+  const box = $('camZoom'); box.innerHTML = '';
+  const trepte = [1, 2, 4, 8].filter(t => t <= cam.zMax + 0.01);
+  const aproape = trepte.reduce((a, t) => Math.abs(t - cam.z) < Math.abs(a - cam.z) ? t : a, 1);
+  trepte.forEach(t => {
+    const b = document.createElement('button'); b.type = 'button';
+    const egal = Math.abs(t - cam.z) < 0.05;
+    b.className = t === aproape ? 'on' : ''; b.textContent = t === aproape && !egal ? fmtZ(cam.z) : t + '×';
+    b.onclick = () => camSetZoom(t, true);
+    box.appendChild(b);
+  });
+  if (arata) { const zv = $('camZval'); zv.textContent = fmtZ(cam.z); zv.hidden = false; clearTimeout(camZvalT); camZvalT = setTimeout(() => { zv.hidden = true; }, 900); }
+}
+function camTorchUi() {
+  const b = $('camTorch'); b.classList.toggle('on', cam.torch); b.setAttribute('aria-pressed', cam.torch ? 'true' : 'false');
+}
+$('camTorch').onclick = async () => {
+  if (!cam.torchOk) camCapab();
+  if (!cam.torchOk && cam.track && !cam.torchIncercat) {   // iPhone nu spune mereu că are blitz -> încerc direct
+    cam.torchIncercat = true;
+    try { await cam.track.applyConstraints({ advanced: [{ torch: true }] }); cam.torchOk = !!(cam.track.getSettings && cam.track.getSettings().torch); } catch (e) { }
+    if (cam.torchOk) { cam.torch = true; camTorchUi(); return; }
+    toast('Apasă iar: camera telefonului, cu blitz', 3000); return;   // după așteptare telefonul nu mai deschide camera lui -> încă o atingere
+  }
+  if (!cam.torchOk) {                              // browserul n-are voie la blitz -> camera telefonului, care are blitz
+    inchideCamera(); if (edit) onFormChange();
+    toast('Blitz: camera telefonului', 2500); $('inCam').click(); return;
+  }
+  cam.torch = !cam.torch; camTorchUi(); camAplica();
+};
+$('camGal').onclick = () => { inchideCamera(); if (edit) onFormChange(); $('inGal').click(); };
+// ciupit cu două degete = zoom-ul camerei (nu al paginii: butoanele rămân pe loc)
+let ciupit = null;
+const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+$('cam').addEventListener('touchstart', e => {
+  if (e.touches.length === 2) { e.preventDefault(); ciupit = { d: dist(e.touches) || 1, z: cam.z }; }
+}, { passive: false });
+$('cam').addEventListener('touchmove', e => {
+  if (e.touches.length > 1 || ciupit) e.preventDefault();
+  if (ciupit && e.touches.length === 2) camSetZoom(ciupit.z * dist(e.touches) / ciupit.d, true);
+}, { passive: false });
+$('cam').addEventListener('touchend', e => { if (e.touches.length < 2) ciupit = null; });
+$('cam').addEventListener('touchcancel', () => { ciupit = null; });
+['gesturestart', 'gesturechange', 'gestureend'].forEach(ev => $('cam').addEventListener(ev, e => e.preventDefault(), { passive: false }));   // iPhone: fără zoom de pagină
+$('cam').addEventListener('dblclick', e => e.preventDefault());
 function inchideCamera() {
   if (camStream) camStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });
   camStream = null; $('camVideo').srcObject = null; $('cam').hidden = true;
+  cam.track = null; cam.torch = false; ciupit = null; $('camVideo').style.transform = ''; $('camZval').hidden = true;
 }
 function updCam() { $('camGata').textContent = camNr ? `Gata (${camNr})` : 'Închide'; }
 $('camShot').onclick = () => {
   const v = $('camVideo'); if (!edit) return;
   if (v.videoWidth < 200 || v.readyState < 2) { toast('Camera pornește…', 1200); return; }   // fără poze goale cât nu e gata imaginea
-  const s = Math.min(1, 1600 / Math.max(v.videoWidth, v.videoHeight));
-  const c = document.createElement('canvas'); c.width = Math.round(v.videoWidth * s); c.height = Math.round(v.videoHeight * s);
-  c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+  const dz = cam.zoomHw ? 1 : Math.max(1, cam.z);          // zoom digital: decupez mijlocul
+  const sw = v.videoWidth / dz, sh = v.videoHeight / dz, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
+  const s = Math.min(1, 1600 / Math.max(sw, sh));
+  const c = document.createElement('canvas'); c.width = Math.round(sw * s); c.height = Math.round(sh * s);
+  c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
   const url = c.toDataURL('image/jpeg', 0.8); c.width = c.height = 0;
   edit.poze.push(url); pozeVer++; formDirty = true; camNr++;
   $('camUlt').style.backgroundImage = `url("${url}")`;
@@ -1039,7 +1119,7 @@ $('btnSterge').onclick = async () => {
 /* ---------------- DICTARE ---------------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const ANDROID = /Android/i.test(navigator.userAgent);
-let rec = null, micOn = false, micBase = '', aiDupaMic = false, micIdleT = null, srOprit = false;
+let rec = null, micOn = false, micBase = '', aiDupaMic = false, micIdleT = null, srOprit = false, srMers = false;
 function micActiv() { clearTimeout(micIdleT); if (micOn) micIdleT = setTimeout(() => { if (micOn) { stopMic(false); toast('Microfon oprit', 2500); } }, 25000); }
 function micUi() {
   const b = $('btnMic'); b.classList.toggle('on', micOn);
@@ -1058,11 +1138,10 @@ const corecteazaDictare = x => CORECTURI_DICTARE.reduce((s, [rx, fn]) => s.repla
 const asteptMic = () => rec ? Promise.race([rec.sfarsit, pauza(1500)]) : Promise.resolve();
 async function startMic() {
   if (!SR || srOprit) { toast('Folosește microfonul tastaturii', 3000); $('txtObs').focus(); return; }
-  if (rec) {                                         // sesiunea veche încă se închide (pe iPhone ~1 s): îi aștept ultimele cuvinte
-    await asteptMic();
-    if (rec) { const v = rec; rec = null; try { v.abort(); } catch (e) { } }
-  }
-  if (!edit || micOn) return;
+  // sesiunea veche încă se închide: o opresc pe loc. NU aștept: pe iPhone, după o așteptare pornirea nu mai vine „din atingere” și e refuzată
+  // (textul ei e deja în căsuță; ce mai trimite după abort se ignoră)
+  if (rec) { const v = rec; rec = null; micOn = false; try { v.abort(); } catch (e) { } }
+  if (!edit) return;
   ai.seq++;                                          // nu mai aștept o completare veche
   const ta = $('txtObs');
   if (ai.descriere && ta.value.trim() === ai.descriere) { ta.value = ''; creste(); }   // descrierea propusă din imagine o înlocuiește ce spui
@@ -1075,6 +1154,7 @@ async function startMic() {
   micBase = ta.value.trim() ? ta.value.trim() + ' ' : '';
   r.onresult = e => {
     if (rec !== r || edit !== ed0) return;
+    srMers = true;
     let fin = '', interim = '';
     for (let i = 0; i < e.results.length; i++) {
       const x = e.results[i];
@@ -1086,9 +1166,10 @@ async function startMic() {
   r.onerror = e => {
     if (rec !== r || document.hidden) return;
     const opreste = msg => { micOn = false; aiDupaMic = false; toast(msg, 5000); };
-    if (e.error === 'service-not-allowed') {
+    if (e.error === 'service-not-allowed' && srMers) opreste('Mai apasă o dată pe Dictează');   // a mers deja: refuz de moment (iPhone), nu blochez dictarea
+    else if (e.error === 'service-not-allowed') {
       srOprit = true; opreste('Folosește microfonul tastaturii'); renderMicInfo(); ta.focus();
-    } else if (e.error === 'not-allowed') opreste('Microfon blocat (setările telefonului)');
+    } else if (e.error === 'not-allowed') opreste(srMers ? 'Mai apasă o dată pe Dictează' : 'Microfon blocat (setările telefonului)');
     else if (e.error === 'network') opreste('Dictarea cere internet');
     else if (e.error === 'audio-capture') opreste('Nu găsesc microfonul.');
   };

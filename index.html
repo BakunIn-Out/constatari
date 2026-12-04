@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ro" data-ver="0.7.6">
+<html lang="ro" data-ver="0.8.0">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -12,7 +12,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<link rel="stylesheet" href="style.css?v=0.7.6">
+<link rel="stylesheet" href="style.css?v=0.8.0">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -32,6 +32,7 @@
     <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/></symbol>
     <symbol id="i-table" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/></symbol>
     <symbol id="i-note" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></symbol>
+    <symbol id="i-flash" viewBox="0 0 24 24"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></symbol>
     <symbol id="i-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M16 10.5l6-3.5v10l-6-3.5z"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/><path d="M19 3v4M17 5h4"/></symbol>
     <symbol id="i-alert" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/></symbol>
@@ -148,9 +149,9 @@
       <button id="btnCam" class="mbtn" type="button"><svg><use href="#i-camera"/></svg><span>Poză</span></button>
       <input id="inCam" type="file" accept="image/*" capture="environment" hidden>
       <label class="mbtn"><svg><use href="#i-video"/></svg><span>Video</span><input id="inVid" type="file" accept="video/*" capture="environment" hidden></label>
+      <label class="mbtn"><svg><use href="#i-image"/></svg><span>Galerie</span><input id="inGal" type="file" accept="image/*,video/*" multiple hidden></label>
     </div>
     <div id="thumbs" class="thumbs"></div>
-    <label class="galerie"><svg><use href="#i-image"/></svg>Galerie<input id="inGal" type="file" accept="image/*,video/*" multiple hidden></label>
 
     <div class="pas"><span class="nr">2</span>Spune ce e</div>
     <button id="btnMic" class="mic" type="button"><svg><use href="#i-mic"/></svg><span>Dictează</span></button>
@@ -247,6 +248,12 @@
 <div id="cam" class="cam" hidden>
   <video id="camVideo" playsinline muted autoplay></video>
   <div id="camFlash" class="camflash"></div>
+  <div class="camtop">
+    <button id="camGal" class="camic" type="button"><svg><use href="#i-image"/></svg><span>Galerie</span></button>
+    <button id="camTorch" class="camic" type="button" aria-pressed="false"><svg><use href="#i-flash"/></svg><span>Blitz</span></button>
+  </div>
+  <div id="camZval" class="camzval" hidden></div>
+  <div id="camZoom" class="camzoom"></div>
   <div class="cambar">
     <span id="camUlt" class="camult"></span>
     <button id="camShot" class="shot" type="button" aria-label="Fă poza"></button>
@@ -293,8 +300,8 @@ window.addEventListener('error', function (e) {
   b.hidden = false; var l = document.getElementById('incarc'); if (l) l.hidden = true;
 });
 </script>
-<script src="lib/gifenc.js?v=0.7.6"></script>
-<script src="app.js?v=0.7.6"></script>
+<script src="lib/gifenc.js?v=0.8.0"></script>
+<script src="app.js?v=0.8.0"></script>
 <script>
 // pagina și codul trebuie să fie din aceeași versiune; altfel repar singur (o dată)
 (function () { var v = document.documentElement.getAttribute('data-ver'); if (typeof APP_VER === 'undefined' || APP_VER !== v) reparaAplicatia(false); })();
