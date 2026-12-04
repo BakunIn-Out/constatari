@@ -6,7 +6,7 @@
    Datele stau pe telefon (IndexedDB). Spre AI (doar când completează) pleacă textul + imaginile constatării
    și câteva rânduri-exemplu din backup-ul importat (ca să scrie în același stil). */
 
-const APP_VER = '0.8.0';
+const APP_VER = '0.8.1';
 // pagină veche (din cache) + cod nou -> nu pornesc pe jumătate: șterg memoria veche și redeschid curat
 if (document.documentElement.getAttribute('data-ver') !== APP_VER) {
   (window.reparaAplicatia || function () {
@@ -128,8 +128,11 @@ function usoara(r) {
 }
 const dbAll = () => tx('obs', 'readonly', st => st.getAll());
 const dbPut = rec => tx('obs', 'readwrite', st => st.put(usoara(rec)));               // doar datele, pozele rămân neatinse
-const dbSalveaza = (rec, poze) => tx(['obs', 'poze'], 'readwrite', t => { t.objectStore('obs').put(usoara({ ...rec, poze })); t.objectStore('poze').put({ id: rec.id, poze }); });
-const dbPoze = id => tx('poze', 'readonly', st => st.get(id)).then(x => (x && x.poze) || []);
+const dbSalveaza = (rec, poze, faraCiorna) => tx(faraCiorna ? ['obs', 'poze', 'draft'] : ['obs', 'poze'], 'readwrite', t => {
+  t.objectStore('obs').put(usoara({ ...rec, poze })); t.objectStore('poze').put({ id: rec.id, poze });
+  if (faraCiorna) { const d = t.objectStore('draft'); d.delete('cur'); d.delete('poze'); }
+});
+const dbPoze = id => tx('poze', 'readonly', st => st.get(id)).then(async x => (x && x.poze) || ((await tx('obs', 'readonly', st => st.get(id))) || {}).poze || []);
 const dbPatch = (id, fn) => tx('obs', 'readwrite', st => { const g = st.get(id); g.onsuccess = () => { if (g.result) st.put(fn(g.result)); }; });
 const patchMeta = async (id, m) => { await dbPatch(id, x => ({ ...x, _meta: { ...(x._meta || {}), ...m } })); const c = all.find(x => x.id === id); if (c) c._meta = { ...(c._meta || {}), ...m }; };
 const dbDel = id => tx(['obs', 'poze'], 'readwrite', t => { t.objectStore('obs').delete(id); t.objectStore('poze').delete(id); });
@@ -155,9 +158,9 @@ try { localStorage.removeItem('constatari_fara_probleme'); } catch (e) { }   // 
 /* ciorna constatării în lucru: dacă telefonul închide pagina (camera, apel, baterie), o recuperăm */
 let draftT, pozeVer = 0, pozeVerSalvat = -1;
 function saveDraftSoon() { clearTimeout(draftT); draftT = setTimeout(saveDraftNow, 400); }
-async function saveDraftNow() {
+async function saveDraftNow(forta) {
   clearTimeout(draftT);
-  if (curView !== 'obs' || !edit || saving) return;
+  if (curView !== 'obs' || !edit || (saving && !forta)) return;
   try {
     readForm();
     const { poze, ...rest } = edit; rest.poza = '';
@@ -493,8 +496,10 @@ function renderMele() {
 
 /* ---------------- EDITARE LOC (26.11): creionul din „Constatările mele” -> clădirea / etajul / apartamentul, pe plăci ca la Start ---------------- */
 let mut = null;                                              // { id, loc, etaj, apt } = ce e ales acum pe ecran
+let mutSalvez = false;                                       // dublu-tap pe Salvează = o singură salvare (se deblochează la intrarea în ecran)
 const recMut = () => mut && all.find(r => r.id === mut.id);
 function renderMut() {
+  mutSalvez = false;
   const r = recMut();
   head('Editare', `${r.apt} · ${r.locatie} · ${r.etaj}`);
   $('mutCard').innerHTML = itemHtml(r); $('mutCard').classList.toggle('fara', !r.nPoze);   // fără poză: fără creionul gri (părea buton)
@@ -525,13 +530,15 @@ function drawMut() {
 }
 const laMele = () => { mut = null; if (prevView() === 'mele') history.back(); else go('mele', true); };
 $('btnMutSalv').onclick = async () => {
+  if (mutSalvez) return;
   const r = recMut(); if (!r) { laMele(); return; }
   if (!mut.apt) { toast(eLocuinte(mut.loc) ? 'Alege apartamentul' : 'Alege zona'); laVedere(mut.etaj ? 'mAptB' : 'mEtajB'); return; }
   if (r.locatie === mut.loc && r.etaj === mut.etaj && r.apt === mut.apt) { laMele(); return; }
   const loc = { locatie: mut.loc, etaj: mut.etaj, apt: mut.apt, _ts: Date.now() };
   // doar datele constatării; pozele rămân neatinse. Același id -> la importul în aplicația de verificări se actualizează, nu se dublează
+  mutSalvez = true;
   try { await dbPatch(r.id, x => ({ ...x, ...loc, _meta: { ...(x._meta || {}), exportat: null } })); }
-  catch (e) { toast('Nu am putut salva: ' + e.message, 7000); return; }
+  catch (e) { mutSalvez = false; toast('Nu am putut salva: ' + e.message, 7000); return; }
   Object.assign(r, loc, { _meta: { ...(r._meta || {}), exportat: null } }); inLista(r);
   meleDeschise.add(cheieLoc(loc.locatie, loc.etaj, loc.apt));
   toast(`Mutată în ${loc.apt}`);
@@ -731,9 +738,9 @@ const REGULI_SPEC = [
   ['Usi de interior', /\busa\b|\busi(le)?\b|\busii\b|\btoc(ul|uri)?\b|\bbalama|\bclant|\bmaner|\bcant(ul)?\b|\bopritor|\bchei/],
   ['Decorativa', /decorativ/],
   ['Finisaje exterioare', /fatad|exterio|\bsoclu|termosistem|termoizol|polistiren/],
-  ['Glet', /\bglet|slefui|\bfisur|\bcoltar|\bintrados|\bolnit|\bperete|\bpereti|\btavan|\bspalet/],
   ['Tencuiala', /tencuial/],
   ['Zugraveli lavabile', /zugrav|lavabil|\bvopse|\bretus|\bamors/],
+  ['Glet', /\bglet|slefui|\bfisur|\bcoltar|\bintrados|\bolnit|\bperete|\bpereti|\btavan|\bspalet/],
   ['Curatenie', /curat|murdar|\bpraf|mizerie|\bfoli|infoliat|\bbanda/],
 ];
 function sugestieSpec(text, inc) {
@@ -842,10 +849,10 @@ async function onFiles(e) {
   if (edit === ed) drawThumbs();
   let adaugate = 0;
   for (let i = 0; i < poze.length; i++) {
-    try { const p = await compress(poze[i]); ed.poze.push(p); adaugate++; } catch (err) { toast('Poza nu se poate citi'); }
+    try { const p = await compress(poze[i]); ed.poze.push(p); adaugate++; pozeVer++; } catch (err) { toast('Poza nu se poate citi'); }
     joburi[i].termina();
   }
-  if (adaugate) { pozeVer++; if (edit === ed) onFormChange(); }
+  if (adaugate && edit === ed) onFormChange();
 }
 function addVideo(f, ed) {
   const job = jobNou(ed, 'video');
@@ -853,11 +860,11 @@ function addVideo(f, ed) {
   coadaVideo = coadaVideo.then(async () => {      // unul câte unul: telefonul nu decodează bine mai multe video deodată
     if (edit !== ed) { job.termina(); return; }     // constatarea a fost aruncată între timp
     try {
-      const r = await videoToGif(f, p => { job.pct = p; const b = job.el && job.el.querySelector('b'); if (b) b.textContent = p + '%'; });
+      const r = await videoToGif(f, p => { if (edit !== ed) throw new Error('anulat'); job.pct = p; const b = job.el && job.el.querySelector('b'); if (b) b.textContent = p + '%'; });
       if (r.taiat) toast(`Video tăiat la ${r.sec} s`, 3000);
       ed.poze.push(r.url); cadreGif.set(fp(r.url), r.cadre); pozeVer++;
       if (edit === ed) onFormChange();
-    } catch (err) { toast('Video-ul nu merge: ' + err.message, 5000); }
+    } catch (err) { if (edit === ed) toast('Video-ul nu merge: ' + err.message, 5000); }
     finally { job.termina(); }
   });
 }
@@ -956,9 +963,11 @@ function readForm() {
 async function saveForm() {
   if (!edit || saving) return;
   const ed = edit;
+  if (micOn || rec) stopMic(true);                   // întâi microfonul: cât aștept video-ul, nu mai scrie nimic în text
   saving = true; $('btnSalv').disabled = true;
   try {
     $('vObs').classList.add('salvez');
+    if (inLucru.some(j => j.ed === ed)) await saveDraftNow(true);   // ciorna la zi, dacă telefonul închide pagina cât fac GIF-ul   // ciorna la zi, dacă telefonul închide pagina cât fac GIF-ul
     while (inLucru.some(j => j.ed === ed)) {
       const pend = inLucru.filter(j => j.ed === ed);
       toast('Salvez…', 4000);
@@ -979,7 +988,7 @@ async function saveForm() {
     delete ed._farePoze;
     if (!doarText) { try { ed._meta.thumb = ed.poze[0] ? await imgToJpeg(ed.poze[0], 200, 0.7) : ''; } catch (e) { ed._meta.thumb = ''; } }
     try {
-      if (doarText) { const { poze, ...fara } = ed; await dbPut(fara); } else await dbSalveaza(ed, ed.poze);
+      if (doarText) { const { poze, ...fara } = ed; await dbPut(fara); } else await dbSalveaza(ed, ed.poze, true);
     } catch (err) { toast('Nu am putut salva: ' + err.message, 7000); return; }
     if (edit === ed) edit = null;
     formDirty = false; uitaCadre(ed);
@@ -1006,13 +1015,18 @@ let camStream = null, camNr = 0;
 const cam = { track: null, zoomHw: null, z: 1, zMax: 4, torch: false, torchOk: false };
 $('btnCam').onclick = () => {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { $('inCam').click(); return; }   // telefon vechi: camera telefonului
+  if (micOn || rec) stopMic(true);                   // ce vorbești cât faci poze nu intră în text
   deschideCamera();
 };
+let camPornire = false;
 async function deschideCamera() {
+  if (camPornire || camStream) return;               // dublu-tap pe Poză: o singură cameră pornită
+  camPornire = true;
   try {
     camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 }, zoom: true } });
   } catch (e) { toast(e.name === 'NotAllowedError' ? 'Camera e blocată (setările telefonului)' : 'Camera nu pornește', 4000); return; }
-  if (!edit) { inchideCamera(); return; }
+  finally { camPornire = false; }
+  if (!edit || document.hidden) { inchideCamera(); return; }
   const v = $('camVideo'); v.srcObject = camStream; camNr = 0; updCam(); $('camUlt').style.backgroundImage = '';
   Object.assign(cam, { track: camStream.getVideoTracks()[0] || null, zoomHw: null, z: 1, zMax: 4, torch: false, torchOk: false, torchIncercat: false });
   camCapab(); camZoomUi(); camTorchUi();
@@ -1099,8 +1113,12 @@ function updCam() { $('camGata').textContent = camNr ? `Gata (${camNr})` : 'Înc
 $('camShot').onclick = () => {
   const v = $('camVideo'); if (!edit) return;
   if (v.videoWidth < 200 || v.readyState < 2) { toast('Camera pornește…', 1200); return; }   // fără poze goale cât nu e gata imaginea
-  const dz = cam.zoomHw ? 1 : Math.max(1, cam.z);          // zoom digital: decupez mijlocul
-  const sw = v.videoWidth / dz, sh = v.videoHeight / dz, sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
+  let sw = v.videoWidth, sh = v.videoHeight;
+  if (!cam.zoomHw && cam.z > 1.001) {                       // zoom digital: poza = exact ce vezi pe ecran (imaginea e „cover”, apoi mărită)
+    const W = v.clientWidth || sw, H = v.clientHeight || sh, k = Math.max(W / sw, H / sh) * cam.z;
+    sw = Math.min(sw, W / k); sh = Math.min(sh, H / k);
+  }
+  const sx = (v.videoWidth - sw) / 2, sy = (v.videoHeight - sh) / 2;
   const s = Math.min(1, 1600 / Math.max(sw, sh));
   const c = document.createElement('canvas'); c.width = Math.round(sw * s); c.height = Math.round(sh * s);
   c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
@@ -1112,8 +1130,12 @@ $('camShot').onclick = () => {
 };
 $('camGata').onclick = () => { inchideCamera(); if (edit) onFormChange(); };
 $('btnSterge').onclick = async () => {
-  if (!edit || !edit.id || !confirm('Ștergi constatarea?')) return;
-  const id = edit.id; await dbDel(id); dinLista(id); formDirty = false; edit = null; await dropDraft(); toast('Șters'); inapoiLaApt();
+  if (saving || !edit || !edit.id || !confirm('Ștergi constatarea?')) return;
+  if (saving || !edit) return;                       // a început salvarea cât era deschisă întrebarea
+  opresteMic(); ai.seq++;
+  const id = edit.id;
+  try { await dbDel(id); } catch (e) { toast('Nu am putut șterge: ' + e.message, 6000); return; }
+  dinLista(id); formDirty = false; edit = null; await dropDraft(); toast('Șters'); inapoiLaApt();
 };
 
 /* ---------------- DICTARE ---------------- */
@@ -1172,10 +1194,11 @@ async function startMic() {
     } else if (e.error === 'not-allowed') opreste(srMers ? 'Mai apasă o dată pe Dictează' : 'Microfon blocat (setările telefonului)');
     else if (e.error === 'network') opreste('Dictarea cere internet');
     else if (e.error === 'audio-capture') opreste('Nu găsesc microfonul.');
+    else if (e.error !== 'no-speech' && e.error !== 'aborted') opreste('Dictarea s-a oprit');
   };
   r.onend = () => {
     if (rec !== r) { gata(); return; }
-    if (micOn && !document.hidden) { micBase = ta.value.trim() ? ta.value.trim() + ' ' : ''; try { r.start(); return; } catch (err) { } }
+    if (ANDROID && micOn && !document.hidden) { micBase = ta.value.trim() ? ta.value.trim() + ' ' : ''; try { r.start(); return; } catch (err) { } }
     micOn = false; rec = null; micUi(); gata();
     if (!edit || edit !== ed0) return;
     if (ta.value !== textStart) onFormChange(); else aiUi();
@@ -1376,8 +1399,10 @@ $('btnExpApp').onclick = unaCateUna(async () => {
   if (!recs.length) { toast('Nimic de exportat'); return; }
   toast('Pregătesc…', 2000);
   const parti = ['{"observatii":['];
+  const ts0 = new Map(recs.map(r => [r.id, r._ts]));
   for (let i = 0; i < recs.length; i++) {
     const pz = await dbPoze(recs[i].id).catch(() => []);
+    if (pz.length < (recs[i].nPoze || 0)) { toast(`Nu pot citi pozele (${recs[i].apt}). Încearcă din nou.`, 6000); return; }   // fără poze lipsă în fișier
     parti.push(new Blob([(i ? ',' : '') + JSON.stringify(pentruApp({ ...recs[i], poze: pz, poza: pz[0] || '' }))]));
   }
   parti.push(']}');
@@ -1385,8 +1410,15 @@ $('btnExpApp').onclick = unaCateUna(async () => {
   const ok = await shareOrDownload(blob, `constatari_${stamp()}_${recs.length}obs.json`);
   if (!ok) return;
   const t = new Date().toISOString();
-  for (const r of recs) await patchMeta(r.id, { exportat: t });
-  renderGata();
+  // doar ce n-ai modificat cât se pregătea fișierul (altfel fișierul are varianta veche: rămâne de exportat)
+  try {
+    for (const r of recs) {
+      const ts = ts0.get(r.id);
+      await dbPatch(r.id, x => x._ts === ts ? { ...x, _meta: { ...(x._meta || {}), exportat: t } } : x);
+      const c = all.find(x => x.id === r.id); if (c && c._ts === ts) c._meta = { ...(c._meta || {}), exportat: t };
+    }
+  } catch (e) { toast('Nu am putut marca exportul: ' + e.message, 6000); }
+  if (curView === 'gata') renderGata();
   toast(`Exportate: ${recs.length}`, 2500);
 });
 /* ---------------- RAPORT EXCEL (utilizatorul, 24.11; înlocuiește CSV-ul) ----------------
@@ -1509,10 +1541,11 @@ async function construiesteXlsx(recs, prog) {
   let apAnt = null;
   for (let k = 0; k < ord.length; k++) {
     const r = ord[k], row = R0 + 1 + k, key = `${r.apt}|${r.locatie}|${r.etaj}`, o = key !== apAnt ? 4 : 0; apAnt = key;
-    const pz = r.nPoze ? await dbPoze(r.id).catch(() => []) : [];
+    const pzToate = r.nPoze ? await dbPoze(r.id).catch(() => []) : [];
+    const pz = pzToate.slice(0, Math.floor((409 - 4) / ((TH + PAD) * 0.75)) * PR); xlsxLipsa += pzToate.length - pz.length;   // rândul Excel are max 409 pt
     const firma = (r.resp || []).join(', ');
     const linT = Math.max(1, ...[[r.inc, 18], [r.obs, 44], [r.spec, 19], [firma, 28]].map(([v, w]) => Math.ceil(String(v || '').length / Math.floor(w * 0.95))));
-    const ht = Math.max(Math.ceil(pz.length / PR) * (TH + PAD) * 0.75 + 4, linT * 15 + 8, 24);
+    const ht = Math.min(409, Math.max(Math.ceil(pz.length / PR) * (TH + PAD) * 0.75 + 4, linT * 15 + 8, 24));
     const L = i => colL(C0 + i) + row, ser = serialData(r.termen);
     let c = xN(L(0), 6 + o, k + 1) + xS(L(1), 5 + o, r.apt) + xS(L(2), 6 + o, r.locatie) + xS(L(3), 6 + o, r.etaj) + xS(L(4), 4 + o, r.inc || '')
       + xS(L(5), 5 + o, r.obs || '') + xS(L(6), 4 + o, r.tip || '') + xS(L(7), 4 + o, r.spec || '') + xS(L(8), 4 + o, firma)
@@ -1636,8 +1669,10 @@ $('btnStergeExp').onclick = async () => {
   const exp = all.filter(r => r._meta?.exportat);
   if (!exp.length) { toast('Nimic de șters'); return; }
   if (!confirm(`Ștergi ${exp.length} constatări exportate?`)) return;
-  for (const r of exp) { await dbDel(r.id); dinLista(r.id); }
-  renderGata(); toast('Șters');
+  try { for (const r of exp) { await dbDel(r.id); dinLista(r.id); } }
+  catch (e) { toast('Nu am putut șterge: ' + e.message, 6000); }
+  if (curView === 'gata') renderGata(); else return;
+  toast('Șters');
 };
 
 /* ---------------- SETĂRI ---------------- */
