@@ -6,7 +6,7 @@
    Datele stau pe telefon (IndexedDB). Spre AI (doar când completează) pleacă textul + imaginile constatării
    și câteva rânduri-exemplu din backup-ul importat (ca să scrie în același stil). */
 
-const APP_VER = '0.8.1';
+const APP_VER = '0.9.0';
 // pagină veche (din cache) + cod nou -> nu pornesc pe jumătate: șterg memoria veche și redeschid curat
 if (document.documentElement.getAttribute('data-ver') !== APP_VER) {
   (window.reparaAplicatia || function () {
@@ -1391,23 +1391,119 @@ async function shareOrDownload(blob, name) {
 let exportInLucru = false;
 const unaCateUna = fn => async () => {               // (18) dublu-tap pe export = un singur fișier
   if (exportInLucru) return; exportInLucru = true;
-  ['btnExpApp', 'btnExpXlsx', 'btnExpPdf'].forEach(id => { $(id).disabled = true; });
-  try { await fn(); } finally { exportInLucru = false; ['btnExpApp', 'btnExpXlsx', 'btnExpPdf'].forEach(id => { $(id).disabled = false; }); }
+  const B = ['btnExpApp', 'btnExpXlsx', 'btnExpPdf', 'btnExpJson'];
+  B.forEach(id => { $(id).disabled = true; });
+  try { await fn(); } finally { exportInLucru = false; B.forEach(id => { $(id).disabled = false; }); }
 };
-$('btnExpApp').onclick = unaCateUna(async () => {
+$('btnExpJson').onclick = unaCateUna(async () => {      // copie de siguranță (pentru rapoartele unite pe laptop); nu marchează „exportat”
   const recs = recsExport();
   if (!recs.length) { toast('Nimic de exportat'); return; }
   toast('Pregătesc…', 2000);
   const parti = ['{"observatii":['];
-  const ts0 = new Map(recs.map(r => [r.id, r._ts]));
   for (let i = 0; i < recs.length; i++) {
     const pz = await dbPoze(recs[i].id).catch(() => []);
-    if (pz.length < (recs[i].nPoze || 0)) { toast(`Nu pot citi pozele (${recs[i].apt}). Încearcă din nou.`, 6000); return; }   // fără poze lipsă în fișier
+    if (pz.length < (recs[i].nPoze || 0)) { toast(`Nu pot citi pozele (${recs[i].apt}). Încearcă din nou.`, 6000); return; }
     parti.push(new Blob([(i ? ',' : '') + JSON.stringify(pentruApp({ ...recs[i], poze: pz, poza: pz[0] || '' }))]));
   }
   parti.push(']}');
-  const blob = new Blob(parti, { type: 'application/json' });
-  const ok = await shareOrDownload(blob, `constatari_${stamp()}_${recs.length}obs.json`);
+  await shareOrDownload(new Blob(parti, { type: 'application/json' }), `constatari_${stamp()}_${recs.length}obs.json`);
+});
+/* ---------------- FIȘIER PENTRU APLICAȚIA DE VERIFICĂRI (04.12) ----------------
+   Excel în formatul EXACT al aplicației de verificări (exportul / „Update Excel” de acolo): foaia „Observatii”, 16 coloane
+   (ID, Nr, Data observatiei, Data/Ora inreg., Locatie, Etaj, Apt, Camera, Observatie, Specialitate, Tip, Prioritate, Status, Responsabil, Termen, Poza),
+   date zz/ll/aaaa, „-” la gol, pozele întregi în coloana P pe rândul constatării. Acolo, „Update Excel”: adaugă cu ID-ul nostru (reimport = actualizare,
+   nu dublură), urcă pozele în cloud-ul ei (nu rămân ca text în date, ca la „Combină backup-uri”). Texte = shared strings (citite sigur de ExcelJS). */
+const dataRo = s => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s || ''); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+const extPoza = src => { const m = /^data:image\/(\w+)/.exec(src || ''); const e = m ? m[1].toLowerCase() : 'jpeg'; return e === 'jpg' ? 'jpeg' : e; };
+async function poza2bytes(src) {                    // data:...;base64 -> octeți (fără fetch: CSP-ul nu dă voie la data: în connect-src)
+  const b = atob(String(src).slice(String(src).indexOf(',') + 1)), u = new Uint8Array(b.length);
+  for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+  return u;
+}
+async function construiesteXlsxVerificari(recs, prog) {
+  const ss = [], ssIdx = new Map();
+  const S = v => { v = String(v ?? ''); if (!ssIdx.has(v)) { ssIdx.set(v, ss.length); ss.push(v); } return ssIdx.get(v); };
+  const cS = (ref, v, st = 0) => `<c r="${ref}" s="${st}" t="s"><v>${S(v)}</v></c>`;
+  const cN = (ref, v, st = 0) => `<c r="${ref}" s="${st}"><v>${v}</v></c>`;
+  const ANT = ['ID (NU MODIFICATI)', 'Nr', 'Data observatiei', 'Data/Ora inreg.', 'Locatie', 'Etaj', 'Apt', 'Camera', 'Observatie', 'Specialitate', 'Tip', 'Prioritate', 'Status', 'Responsabil', 'Termen', 'Poza'];
+  const LAT = [14, 5, 15, 16, 10, 10, 10, 12, 28, 14, 12, 11, 11, 18, 11, 16];
+  const PW = 100, PH = 75, PGAP = 6;                                // cum se vede poza în Excel (fișierul ține poza întreagă)
+  const rows = [`<row r="1" ht="25" customHeight="1">${ANT.map((t, i) => cS(colL(i + 1) + 1, t, 1)).join('')}</row>`];
+  const media = [], anc = []; let maxP = 1;
+  const ord = recs.slice().sort((a, b) => (a._ts || 0) - (b._ts || 0));
+  for (let k = 0; k < ord.length; k++) {
+    const r = ord[k], row = k + 2, L = i => colL(i + 1) + row;
+    const pz = r.nPoze ? await dbPoze(r.id) : [];
+    if (pz.length < (r.nPoze || 0)) throw new Error(`nu pot citi pozele (${r.apt})`);
+    const v = [r.id, null, dataRo(r.dataObs), r.dataOra || '', r.locatie, r.etaj, r.apt, r.inc || '-', r.obs || '', r.spec || '-', r.tip || '-', r.prioritate || '-',
+      r.status || 'Nesolutionat', (Array.isArray(r.resp) ? r.resp : [r.resp]).filter(Boolean).join(', '), dataRo(r.termen)];
+    rows.push(`<row r="${row}" ht="85" customHeight="1">${v.map((x, i) => i === 1 ? cN(L(i), k + 1, 2) : cS(L(i), x, 2)).join('')}</row>`);
+    maxP = Math.max(maxP, pz.length);
+    for (let j = 0; j < pz.length; j++) {
+      const ext = extPoza(pz[j]); media.push({ ext, date: await poza2bytes(pz[j]) });
+      const id = media.length, x0 = 4 + j * (PW + PGAP);
+      anc.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>15</xdr:col><xdr:colOff>${EMU(x0)}</xdr:colOff><xdr:row>${row - 1}</xdr:row><xdr:rowOff>${EMU(4)}</xdr:rowOff></xdr:from>`
+        + `<xdr:ext cx="${EMU(PW)}" cy="${EMU(PH)}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id + 1}" name="Poza ${id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>`
+        + `<xdr:blipFill><a:blip r:embed="rId${id}"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${EMU(PW)}" cy="${EMU(PH)}"/></a:xfrm>`
+        + `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic><xdr:clientData/></xdr:oneCellAnchor>`);
+    }
+    if (k % 5 === 4) { prog(`Pregătesc fișierul… ${k + 1}/${ord.length}`); await pauza(0); }
+  }
+  const lat = LAT.slice(); lat[15] = Math.max(16, Math.ceil(maxP * (PW + PGAP) / 7) + 1);
+  const ultim = ord.length + 1;
+  const foaie = XML0 + `<worksheet xmlns="${NS_X}" xmlns:r="${NS_R}"><dimension ref="A1:P${ultim}"/>`
+    + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>`
+    + `<sheetFormatPr defaultRowHeight="15"/><cols>${lat.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>`
+    + `<sheetData>${rows.join('')}</sheetData><autoFilter ref="A1:P${ultim}"/><pageMargins left="0.7" right="0.7" top="0.75" bottom="0.75" header="0.3" footer="0.3"/>`
+    + `${media.length ? '<drawing r:id="rId1"/>' : ''}</worksheet>`;
+  const stiluri = XML0 + `<styleSheet xmlns="${NS_X}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font></fonts>`
+    + `<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E40AF"/><bgColor indexed="64"/></patternFill></fill></fills>`
+    + `<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>`
+    + `<cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>`
+    + `<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>`
+    + `<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs>`
+    + `<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`;
+  const sst = XML0 + `<sst xmlns="${NS_X}" count="${ss.length}" uniqueCount="${ss.length}">${ss.map(t => `<si><t xml:space="preserve">${xe(t)}</t></si>`).join('')}</sst>`;
+  const wb = XML0 + `<workbook xmlns="${NS_X}" xmlns:r="${NS_R}"><bookViews><workbookView activeTab="0"/></bookViews><sheets><sheet name="Observatii" sheetId="1" r:id="rId1"/></sheets>`
+    + `<definedNames><definedName name="_xlnm._FilterDatabase" localSheetId="0" hidden="1">Observatii!$A$1:$P$${ultim}</definedName></definedNames><calcPr calcId="191029"/></workbook>`;
+  const rel = (id, tip, tinta) => `<Relationship Id="${id}" Type="${NS_R}/${tip}" Target="${tinta}"/>`;
+  const enc = new TextEncoder(), T = (nume, text) => ({ nume, date: enc.encode(text) });
+  const CT = { jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp' };
+  const exts = [...new Set(media.map(m => m.ext))];
+  const azi = new Date().toISOString().slice(0, 19) + 'Z';
+  const fis = [
+    T('[Content_Types].xml', XML0 + `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>`
+      + exts.map(e => `<Default Extension="${e}" ContentType="${CT[e] || 'image/' + e}"/>`).join('')
+      + `<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>`
+      + `<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>`
+      + `<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`
+      + (media.length ? `<Override PartName="/xl/drawings/drawing1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>` : '')
+      + `<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/docProps/core.xml" ContentType="application/vnd.openxmlformats-package.core-properties+xml"/>`
+      + `<Override PartName="/docProps/app.xml" ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/></Types>`),
+    T('_rels/.rels', XML0 + `<Relationships xmlns="${NS_P}">${rel('rId1', 'officeDocument', 'xl/workbook.xml')}<Relationship Id="rId2" Type="${NS_P}/metadata/core-properties" Target="docProps/core.xml"/>${rel('rId3', 'extended-properties', 'docProps/app.xml')}</Relationships>`),
+    T('docProps/app.xml', XML0 + `<Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties"><Application>Constatari</Application></Properties>`),
+    T('docProps/core.xml', XML0 + `<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">`
+      + `<dc:title>Constatari</dc:title><dcterms:created xsi:type="dcterms:W3CDTF">${azi}</dcterms:created><dcterms:modified xsi:type="dcterms:W3CDTF">${azi}</dcterms:modified></cp:coreProperties>`),
+    T('xl/workbook.xml', wb),
+    T('xl/_rels/workbook.xml.rels', XML0 + `<Relationships xmlns="${NS_P}">${rel('rId1', 'worksheet', 'worksheets/sheet1.xml')}${rel('rId2', 'styles', 'styles.xml')}${rel('rId3', 'theme', 'theme/theme1.xml')}${rel('rId4', 'sharedStrings', 'sharedStrings.xml')}</Relationships>`),
+    T('xl/styles.xml', stiluri), T('xl/theme/theme1.xml', XL_TEMA), T('xl/sharedStrings.xml', sst), T('xl/worksheets/sheet1.xml', foaie)];
+  if (media.length) {
+    fis.push(T('xl/worksheets/_rels/sheet1.xml.rels', XML0 + `<Relationships xmlns="${NS_P}">${rel('rId1', 'drawing', '../drawings/drawing1.xml')}</Relationships>`));
+    fis.push(T('xl/drawings/drawing1.xml', XML0 + `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${NS_R}">${anc.join('')}</xdr:wsDr>`));
+    fis.push(T('xl/drawings/_rels/drawing1.xml.rels', XML0 + `<Relationships xmlns="${NS_P}">${media.map((m, i) => rel('rId' + (i + 1), 'image', `../media/image${i + 1}.${m.ext}`)).join('')}</Relationships>`));
+    media.forEach((m, i) => fis.push({ nume: `xl/media/image${i + 1}.${m.ext}`, date: m.date, stocat: true }));
+  }
+  return { blob: await zipXlsx(fis, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), n: ord.length, poze: media.length };
+}
+$('btnExpApp').onclick = unaCateUna(async () => {
+  const recs = recsExport();
+  if (!recs.length) { toast('Nimic de exportat'); return; }
+  const prog = m => toast(m, 120000);
+  prog('Pregătesc fișierul…');
+  const ts0 = new Map(recs.map(r => [r.id, r._ts]));
+  let rez; try { rez = await construiesteXlsxVerificari(recs, prog); } catch (e) { toast('Nu am putut face fișierul: ' + e.message, 6000); return; }
+  clearTimeout(toastT); $('toast').hidden = true;
+  const ok = await shareOrDownload(rez.blob, `constatari_${stamp()}_${rez.n}obs.xlsx`);
   if (!ok) return;
   const t = new Date().toISOString();
   // doar ce n-ai modificat cât se pregătea fișierul (altfel fișierul are varianta veche: rămâne de exportat)
@@ -1437,7 +1533,7 @@ async function zipXlsx(fisiere, tip) {               // fisiere: [{ nume, date: 
   const d = new Date(), tm = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dt = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
   for (const f of fisiere) {
     const nume = enc.encode(f.nume), crc = crc32(f.date), n = f.date.length;
-    const z = await deflateRaw(f.date), met = z ? 8 : 0, cont = z || f.date, nz = cont.length;
+    const z = f.stocat ? null : await deflateRaw(f.date), met = z ? 8 : 0, cont = z || f.date, nz = cont.length;
     const h = new DataView(new ArrayBuffer(30));
     h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, met, true); h.setUint16(10, tm, true); h.setUint16(12, dt, true);
     h.setUint32(14, crc, true); h.setUint32(18, nz, true); h.setUint32(22, n, true); h.setUint16(26, nume.length, true);
