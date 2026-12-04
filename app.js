@@ -6,7 +6,7 @@
    Datele stau pe telefon (IndexedDB). Spre AI (doar când completează) pleacă textul + imaginile constatării
    și câteva rânduri-exemplu din backup-ul importat (ca să scrie în același stil). */
 
-const APP_VER = '0.9.0';
+const APP_VER = '0.9.1';
 // pagină veche (din cache) + cod nou -> nu pornesc pe jumătate: șterg memoria veche și redeschid curat
 if (document.documentElement.getAttribute('data-ver') !== APP_VER) {
   (window.reparaAplicatia || function () {
@@ -156,11 +156,11 @@ const cheieLoc = (loc, et, apt) => `${loc}|${et}|${apt}`;
 try { localStorage.removeItem('constatari_fara_probleme'); } catch (e) { }   // „Verificat, fără probleme” scos (26.11: „nu are nicio logică”)
 
 /* ciorna constatării în lucru: dacă telefonul închide pagina (camera, apel, baterie), o recuperăm */
-let draftT, pozeVer = 0, pozeVerSalvat = -1;
+let draftT, pozeVer = 0, pozeVerSalvat = -1, astept = false;
 function saveDraftSoon() { clearTimeout(draftT); draftT = setTimeout(saveDraftNow, 400); }
 async function saveDraftNow(forta) {
   clearTimeout(draftT);
-  if (curView !== 'obs' || !edit || (saving && !forta)) return;
+  if (curView !== 'obs' || !edit || (saving && !forta && !astept)) return;   // cât aștept GIF-ul, ce mai scrii intră în ciornă
   try {
     readForm();
     const { poze, ...rest } = edit; rest.poza = '';
@@ -595,7 +595,7 @@ async function copiazaIn(recs, dest) {
     const now = new Date();
     const c = JSON.parse(JSON.stringify(r)); delete c.poze; delete c.poza; delete c._farePoze;
     Object.assign(c, { id: genId(), _ts: Date.now() + n, dataOra: roDateTime(now), dataObs: isoDate(now), locatie: dest.loc, etaj: dest.et, apt: dest.apt, nPoze: 0,
-      _meta: { ...(r._meta || {}), exportat: null, thumb: '', gif: false, copiatDin: r.id } });
+      _meta: { ...(r._meta || {}), exportat: null, trimis: null, thumb: '', gif: false, copiatDin: r.id } });
     try { await dbSalveaza(c, []); inLista(usoara({ ...c, poze: [] })); n++; } catch (e) { toast('Nu am putut copia: ' + e.message, 5000); break; }
   }
   return n;
@@ -967,12 +967,14 @@ async function saveForm() {
   saving = true; $('btnSalv').disabled = true;
   try {
     $('vObs').classList.add('salvez');
-    if (inLucru.some(j => j.ed === ed)) await saveDraftNow(true);   // ciorna la zi, dacă telefonul închide pagina cât fac GIF-ul   // ciorna la zi, dacă telefonul închide pagina cât fac GIF-ul
+    if (inLucru.some(j => j.ed === ed)) await saveDraftNow(true);   // ciorna la zi, dacă telefonul închide pagina cât fac GIF-ul
+    astept = true;
     while (inLucru.some(j => j.ed === ed)) {
       const pend = inLucru.filter(j => j.ed === ed);
       toast('Salvez…', 4000);
       await Promise.all(pend.map(j => j.gata));
     }
+    astept = false;
     if (micOn || rec) { stopMic(true); await asteptMic(); opresteMic(); }
     readForm();
     if (!ed.obs && !ed.poze.length) { toast('Lipsește poza sau textul'); return; }
@@ -997,7 +999,7 @@ async function saveForm() {
     saving = false; $('btnSalv').disabled = false; $('vObs').classList.remove('salvez');
     toast('Salvat');
     inapoiLaApt();
-  } finally { saving = false; $('btnSalv').disabled = false; $('vObs').classList.remove('salvez'); }
+  } finally { saving = false; astept = false; $('btnSalv').disabled = false; $('vObs').classList.remove('salvez'); }
 }
 const vineDinLista = () => prevView() === 'apt' || prevView() === 'mele';
 function inapoiLaApt() { if (vineDinLista()) history.back(); else go('apt', true); }
@@ -1021,9 +1023,9 @@ $('btnCam').onclick = () => {
 let camPornire = false;
 async function deschideCamera() {
   if (camPornire || camStream) return;               // dublu-tap pe Poză: o singură cameră pornită
-  camPornire = true;
+  camPornire = true; camAplPe = false; camAplT = 0;
   try {
-    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 }, zoom: true } });
+    camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });   // fără zoom: true (Chrome ar cere din nou voie la cameră)
   } catch (e) { toast(e.name === 'NotAllowedError' ? 'Camera e blocată (setările telefonului)' : 'Camera nu pornește', 4000); return; }
   finally { camPornire = false; }
   if (!edit || document.hidden) { inchideCamera(); return; }
@@ -1036,7 +1038,15 @@ async function deschideCamera() {
 }
 function camCapab() {
   const c = cam.track && cam.track.getCapabilities ? (() => { try { return cam.track.getCapabilities() || {}; } catch (e) { return {}; } })() : {};
-  if (c.zoom && c.zoom.max > c.zoom.min && !cam.zoomHw) { const b = c.zoom.min >= 1 ? c.zoom.min : 1; cam.zoomHw = { min: c.zoom.min, max: c.zoom.max, b }; cam.z = 1; }
+  if (c.zoom && !cam.zoomHw) {
+    const b = c.zoom.min >= 1 ? c.zoom.min : 1;
+    if (c.zoom.max / b > 1.05) {                     // zoom al camerei (altfel rămâne zoom-ul digital)
+      cam.zoomHw = { min: c.zoom.min, max: c.zoom.max, b };
+      let z0 = 1; try { const st = cam.track.getSettings(); if (st && st.zoom) z0 = st.zoom / b; } catch (e) { }
+      cam.z = Math.max(1, z0); $('camVideo').style.transform = '';   // venit târziu (după ce ai mărit digital): imaginea și poza din nou la fel
+      if (z0 < 1) camAplica();                       // pornea mai „larg” (ex. 0,5×): o aduc la 1×
+    }
+  }
   cam.zMax = cam.zoomHw ? Math.min(cam.zoomHw.max / cam.zoomHw.b, 10) : 4;
   cam.torchOk = !!c.torch;
 }
@@ -1048,8 +1058,8 @@ function camAplica() {                              // trimit zoom + blitz împr
   if (cam.torchOk) adv.torch = cam.torch;
   if (!Object.keys(adv).length) return;
   if (camAplPe) { camAplT = 1; return; }            // unul câte unul; ultimul câștigă
-  camAplPe = true;
-  cam.track.applyConstraints({ advanced: [adv] }).catch(() => { }).finally(() => { camAplPe = false; if (camAplT) { camAplT = 0; camAplica(); } });
+  camAplPe = true; const tr = cam.track;
+  tr.applyConstraints({ advanced: [adv] }).catch(() => { }).finally(() => { if (cam.track !== tr) return; camAplPe = false; if (camAplT) { camAplT = 0; camAplica(); } });
 }
 function camSetZoom(z, arata) {
   cam.z = Math.min(cam.zMax, Math.max(1, z));
@@ -1060,15 +1070,16 @@ function camSetZoom(z, arata) {
 const fmtZ = z => (Math.round(z * 10) / 10).toString().replace('.', ',') + '×';
 let camZvalT;
 function camZoomUi(arata) {
-  const box = $('camZoom'); box.innerHTML = '';
+  const box = $('camZoom');
   const trepte = [1, 2, 4, 8].filter(t => t <= cam.zMax + 0.01);
+  if (box.dataset.t !== trepte.join()) {             // butoanele se fac o dată (nu la fiecare mișcare a degetelor: ar strica ciupitul)
+    box.innerHTML = ''; box.dataset.t = trepte.join();
+    trepte.forEach(t => { const b = document.createElement('button'); b.type = 'button'; b.dataset.z = t; b.onclick = () => camSetZoom(t, true); box.appendChild(b); });
+  }
   const aproape = trepte.reduce((a, t) => Math.abs(t - cam.z) < Math.abs(a - cam.z) ? t : a, 1);
-  trepte.forEach(t => {
-    const b = document.createElement('button'); b.type = 'button';
-    const egal = Math.abs(t - cam.z) < 0.05;
+  box.querySelectorAll('button').forEach(b => {
+    const t = +b.dataset.z, egal = Math.abs(t - cam.z) < 0.05;
     b.className = t === aproape ? 'on' : ''; b.textContent = t === aproape && !egal ? fmtZ(cam.z) : t + '×';
-    b.onclick = () => camSetZoom(t, true);
-    box.appendChild(b);
   });
   if (arata) { const zv = $('camZval'); zv.textContent = fmtZ(cam.z); zv.hidden = false; clearTimeout(camZvalT); camZvalT = setTimeout(() => { zv.hidden = true; }, 900); }
 }
@@ -1107,7 +1118,7 @@ $('cam').addEventListener('dblclick', e => e.preventDefault());
 function inchideCamera() {
   if (camStream) camStream.getTracks().forEach(t => { try { t.stop(); } catch (e) { } });
   camStream = null; $('camVideo').srcObject = null; $('cam').hidden = true;
-  cam.track = null; cam.torch = false; ciupit = null; $('camVideo').style.transform = ''; $('camZval').hidden = true;
+  cam.track = null; cam.torch = false; ciupit = null; camAplPe = false; camAplT = 0; $('camVideo').style.transform = ''; $('camZval').hidden = true;
 }
 function updCam() { $('camGata').textContent = camNr ? `Gata (${camNr})` : 'Închide'; }
 $('camShot').onclick = () => {
@@ -1141,7 +1152,7 @@ $('btnSterge').onclick = async () => {
 /* ---------------- DICTARE ---------------- */
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const ANDROID = /Android/i.test(navigator.userAgent);
-let rec = null, micOn = false, micBase = '', aiDupaMic = false, micIdleT = null, srOprit = false, srMers = false;
+let rec = null, micOn = false, micBase = '', aiDupaMic = false, micIdleT = null, srOprit = false, srMers = false, srRefuz = 0;
 function micActiv() { clearTimeout(micIdleT); if (micOn) micIdleT = setTimeout(() => { if (micOn) { stopMic(false); toast('Microfon oprit', 2500); } }, 25000); }
 function micUi() {
   const b = $('btnMic'); b.classList.toggle('on', micOn);
@@ -1176,7 +1187,7 @@ async function startMic() {
   micBase = ta.value.trim() ? ta.value.trim() + ' ' : '';
   r.onresult = e => {
     if (rec !== r || edit !== ed0) return;
-    srMers = true;
+    srMers = true; srRefuz = 0;
     let fin = '', interim = '';
     for (let i = 0; i < e.results.length; i++) {
       const x = e.results[i];
@@ -1188,13 +1199,15 @@ async function startMic() {
   r.onerror = e => {
     if (rec !== r || document.hidden) return;
     const opreste = msg => { micOn = false; aiDupaMic = false; toast(msg, 5000); };
-    if (e.error === 'service-not-allowed' && srMers) opreste('Mai apasă o dată pe Dictează');   // a mers deja: refuz de moment (iPhone), nu blochez dictarea
+    const deMoment = /not-allowed/.test(e.error) && srMers && srRefuz++ < 1;           // a mers deja: primul refuz = de moment (iPhone); al doilea la rând = refuz adevărat
+    if (e.error === 'service-not-allowed' && deMoment) opreste('Mai apasă o dată pe Dictează');
     else if (e.error === 'service-not-allowed') {
       srOprit = true; opreste('Folosește microfonul tastaturii'); renderMicInfo(); ta.focus();
-    } else if (e.error === 'not-allowed') opreste(srMers ? 'Mai apasă o dată pe Dictează' : 'Microfon blocat (setările telefonului)');
+    } else if (e.error === 'not-allowed') opreste(deMoment ? 'Mai apasă o dată pe Dictează' : 'Microfon blocat (setările telefonului)');
     else if (e.error === 'network') opreste('Dictarea cere internet');
     else if (e.error === 'audio-capture') opreste('Nu găsesc microfonul.');
-    else if (e.error !== 'no-speech' && e.error !== 'aborted') opreste('Dictarea s-a oprit');
+    else if (e.error === 'aborted') opreste('Mai apasă o dată pe Dictează');      // oprită de telefon, nu de noi (noi scoatem întâi rec)
+    else if (e.error !== 'no-speech') opreste('Dictarea s-a oprit');
   };
   r.onend = () => {
     if (rec !== r) { gata(); return; }
@@ -1436,11 +1449,12 @@ async function construiesteXlsxVerificari(recs, prog) {
     const pz = r.nPoze ? await dbPoze(r.id) : [];
     if (pz.length < (r.nPoze || 0)) throw new Error(`nu pot citi pozele (${r.apt})`);
     const v = [r.id, null, dataRo(r.dataObs), r.dataOra || '', r.locatie, r.etaj, r.apt, r.inc || '-', r.obs || '', r.spec || '-', r.tip || '-', r.prioritate || '-',
-      r.status || 'Nesolutionat', (Array.isArray(r.resp) ? r.resp : [r.resp]).filter(Boolean).join(', '), dataRo(r.termen)];
+      '', (Array.isArray(r.resp) ? r.resp : [r.resp]).filter(Boolean).join(', '), dataRo(r.termen)];   // Status GOL: la reimport rămâne statusul pus de ea (ex. Solutionat); una nouă = Nesolutionat
     rows.push(`<row r="${row}" ht="85" customHeight="1">${v.map((x, i) => i === 1 ? cN(L(i), k + 1, 2) : cS(L(i), x, 2)).join('')}</row>`);
     maxP = Math.max(maxP, pz.length);
     for (let j = 0; j < pz.length; j++) {
-      const ext = extPoza(pz[j]); media.push({ ext, date: await poza2bytes(pz[j]) });
+      const ext = extPoza(pz[j]); let u8 = await poza2bytes(pz[j]);
+      media.push({ ext, blob: new Blob([u8]), crc: crc32(u8), n: u8.length }); u8 = null;
       const id = media.length, x0 = 4 + j * (PW + PGAP);
       anc.push(`<xdr:oneCellAnchor><xdr:from><xdr:col>15</xdr:col><xdr:colOff>${EMU(x0)}</xdr:colOff><xdr:row>${row - 1}</xdr:row><xdr:rowOff>${EMU(4)}</xdr:rowOff></xdr:from>`
         + `<xdr:ext cx="${EMU(PW)}" cy="${EMU(PH)}"/><xdr:pic><xdr:nvPicPr><xdr:cNvPr id="${id + 1}" name="Poza ${id}"/><xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr></xdr:nvPicPr>`
@@ -1449,7 +1463,7 @@ async function construiesteXlsxVerificari(recs, prog) {
     }
     if (k % 5 === 4) { prog(`Pregătesc fișierul… ${k + 1}/${ord.length}`); await pauza(0); }
   }
-  const lat = LAT.slice(); lat[15] = Math.max(16, Math.ceil(maxP * (PW + PGAP) / 7) + 1);
+  const lat = LAT.slice(); lat[15] = Math.min(255, Math.max(16, Math.ceil(maxP * (PW + PGAP) / 7) + 1));   // 255 = lățimea maximă în Excel
   const ultim = ord.length + 1;
   const foaie = XML0 + `<worksheet xmlns="${NS_X}" xmlns:r="${NS_R}"><dimension ref="A1:P${ultim}"/>`
     + `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>`
@@ -1491,13 +1505,15 @@ async function construiesteXlsxVerificari(recs, prog) {
     fis.push(T('xl/worksheets/_rels/sheet1.xml.rels', XML0 + `<Relationships xmlns="${NS_P}">${rel('rId1', 'drawing', '../drawings/drawing1.xml')}</Relationships>`));
     fis.push(T('xl/drawings/drawing1.xml', XML0 + `<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="${NS_R}">${anc.join('')}</xdr:wsDr>`));
     fis.push(T('xl/drawings/_rels/drawing1.xml.rels', XML0 + `<Relationships xmlns="${NS_P}">${media.map((m, i) => rel('rId' + (i + 1), 'image', `../media/image${i + 1}.${m.ext}`)).join('')}</Relationships>`));
-    media.forEach((m, i) => fis.push({ nume: `xl/media/image${i + 1}.${m.ext}`, date: m.date, stocat: true }));
+    media.forEach((m, i) => fis.push({ nume: `xl/media/image${i + 1}.${m.ext}`, blob: m.blob, crc: m.crc, n: m.n }));
   }
   return { blob: await zipXlsx(fis, 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'), n: ord.length, poze: media.length };
 }
 $('btnExpApp').onclick = unaCateUna(async () => {
   const recs = recsExport();
   if (!recs.length) { toast('Nimic de exportat'); return; }
+  const deja = recs.filter(r => r._meta && r._meta.trimis).length;
+  if (deja && !confirm(`${deja === 1 ? 'O constatare a mai fost trimisă' : deja + ' constatări au mai fost trimise'}. La reimport se actualizează textul, locul, firma și termenul; pozele schimbate nu. Continui?`)) return;
   const prog = m => toast(m, 120000);
   prog('Pregătesc fișierul…');
   const ts0 = new Map(recs.map(r => [r.id, r._ts]));
@@ -1510,8 +1526,8 @@ $('btnExpApp').onclick = unaCateUna(async () => {
   try {
     for (const r of recs) {
       const ts = ts0.get(r.id);
-      await dbPatch(r.id, x => x._ts === ts ? { ...x, _meta: { ...(x._meta || {}), exportat: t } } : x);
-      const c = all.find(x => x.id === r.id); if (c && c._ts === ts) c._meta = { ...(c._meta || {}), exportat: t };
+      await dbPatch(r.id, x => x._ts === ts ? { ...x, _meta: { ...(x._meta || {}), exportat: t, trimis: (x._meta && x._meta.trimis) || t } } : x);
+      const c = all.find(x => x.id === r.id); if (c && c._ts === ts) c._meta = { ...(c._meta || {}), exportat: t, trimis: (c._meta && c._meta.trimis) || t };
     }
   } catch (e) { toast('Nu am putut marca exportul: ' + e.message, 6000); }
   if (curView === 'gata') renderGata();
@@ -1531,9 +1547,11 @@ async function deflateRaw(u8) {
 async function zipXlsx(fisiere, tip) {               // fisiere: [{ nume, date: Uint8Array }]
   const enc = new TextEncoder(), parti = [], central = []; let off = 0;
   const d = new Date(), tm = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), dt = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  if (fisiere.length > 0xFFFF) throw new Error('prea multe poze într-un fișier');
   for (const f of fisiere) {
-    const nume = enc.encode(f.nume), crc = crc32(f.date), n = f.date.length;
-    const z = f.stocat ? null : await deflateRaw(f.date), met = z ? 8 : 0, cont = z || f.date, nz = cont.length;
+    const nume = enc.encode(f.nume), crc = f.blob ? f.crc : crc32(f.date), n = f.blob ? f.n : f.date.length;
+    const z = f.blob ? null : await deflateRaw(f.date), met = z ? 8 : 0, cont = f.blob || z || f.date, nz = f.blob ? f.n : cont.length;
+    if (off + nz + 30 + nume.length > 0xFFFFFFFF) throw new Error('fișier prea mare (peste 4 GB): exportă mai puține odată');
     const h = new DataView(new ArrayBuffer(30));
     h.setUint32(0, 0x04034b50, true); h.setUint16(4, 20, true); h.setUint16(8, met, true); h.setUint16(10, tm, true); h.setUint16(12, dt, true);
     h.setUint32(14, crc, true); h.setUint32(18, nz, true); h.setUint32(22, n, true); h.setUint16(26, nume.length, true);

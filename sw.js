@@ -1,6 +1,6 @@
 // Online-first: ia mereu versiunea nouă de pe net (verificată de fiecare dată, fără cache-ul vechi al browserului);
 // din cache doar dacă netul pică sau e foarte lent. Fișierele au versiunea în adresă (?v=), deci nu se amestecă versiuni.
-const V = '0.9.0';
+const V = '0.9.1';
 const CACHE = 'constatari-v' + V;
 const FILES = ['./', './index.html', `./style.css?v=${V}`, `./app.js?v=${V}`, `./lib/gifenc.js?v=${V}`, './date.bin.json', './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png'];
 self.addEventListener('install', e => {
@@ -15,6 +15,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  if (new URL(req.url).searchParams.has('verific')) return;            // verificarea de internet din „Repară”: direct la rețea, fără cache
   const nav = req.mode === 'navigate';
   const proaspat = nav ? new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' }) : new Request(req, { cache: 'no-cache' });
   const net = fetch(proaspat).then(res => {
